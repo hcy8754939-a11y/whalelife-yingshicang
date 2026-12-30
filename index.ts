@@ -17,7 +17,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 const BASE = "/plugins/yingshicang";
 const here = dirname(fileURLToPath(import.meta.url));
 const viewsDir = join(here, "views");
@@ -445,7 +445,7 @@ export async function apply(ctx: Context): Promise<void> {
     if (!sites.length) return { items: [], queried: 0 };
     const seen = new Set<string>();
     const items: SearchItem[] = [];
-    await mapped(sites, 12, async (s) => {
+    await mapped(sites, 24, async (s) => {
       const { list } = await cmsVideolist(s.api, { wd, pg: 1 }, config.searchTimeoutMs);
       for (const raw of list.slice(0, 30)) {
         const item = toSearchItem(s, raw);

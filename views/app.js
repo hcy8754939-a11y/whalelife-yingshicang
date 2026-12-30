@@ -40,6 +40,13 @@
     aiLog.insertBefore(d, aiLog.firstChild);
     while (aiLog.children.length > 80) aiLog.removeChild(aiLog.lastChild);
   }
+  /* 页面内任何脚本报错都显示在 AI 日志面板，方便排查（不再静默失败） */
+  window.addEventListener('error', (e) => {
+    try { logAI('❌ ' + esc(e.message || '脚本错误') + ' <span class="tm">' + esc(String(e.filename || '').split('/').pop() + ':' + (e.lineno || 0)) + '</span>', 'err'); } catch (x) {}
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    try { logAI('❌ ' + esc((e.reason && (e.reason.stack || e.reason.message || e.reason)) || 'Promise 错误'), 'err'); } catch (x) {}
+  });
 
   /* ── 状态 & 设置面板 ── */
   function applyState(st) {
@@ -156,8 +163,10 @@
       S.groups.forEach((g, i) => { const o = document.createElement('option'); o.value = i; o.textContent = g.from + '（' + g.episodes.length + ' 集）'; selFrom.appendChild(o); });
       renderEpisodes(); resetAi(); showPlay();
       if (!S.groups.length) { toast('该影片没有可播放的 m3u8/mp4 线路', true); return; }
-      logAI('🎬 打开《' + esc(S.detail.name) + '》，共 ' + S.groups.length + ' 条播放线路，点剧集开始播放', 'sys');
-    } catch (e) { toast('详情失败：' + e.message, true); }
+      const ep0 = S.groups[0].episodes[0];
+      logAI('🎬 打开《' + esc(S.detail.name) + '》，共 ' + S.groups.length + ' 条播放线路' + (ep0 ? '，自动播放「' + esc(ep0.name) + '」，可点下方剧集 / 线路切换' : '（没有可播放的剧集）'), 'sys');
+      if (ep0) playEpisode(0, 0);
+    } catch (e) { toast('详情失败：' + e.message, true); logAI('❌ 详情失败：' + esc(e.message), 'err'); }
   }
   selFrom.addEventListener('change', () => {
     S.gi = Number(selFrom.value) || 0; S.ei = 0; renderEpisodes();
@@ -165,22 +174,39 @@
   });
   $('btnDetail').addEventListener('click', () => desc.classList.toggle('hidden'));
 
+  function showPlayCover() {
+    if (document.getElementById('playCover')) return;
+    const b = document.createElement('button');
+    b.id = 'playCover'; b.textContent = '▶ 点击播放';
+    b.style.cssText = 'position:absolute;inset:0;margin:auto;width:170px;height:58px;border-radius:29px;border:0;background:rgba(0,0,0,.72);color:#fff;font-size:20px;font-weight:700;cursor:pointer;z-index:6;';
+    b.addEventListener('click', (e) => { e.stopPropagation(); b.remove(); tryPlay(); });
+    playerWrap.appendChild(b);
+  }
+  function tryPlay() {
+    const p = video.play();
+    if (p && p.catch) p.catch(() => { logAI('ℹ 浏览器拦截了自动播放，点画面中间的「▶ 点击播放」即可开始', 'sys'); showPlayCover(); });
+  }
+  video.addEventListener('playing', () => { const c = document.getElementById('playCover'); if (c) c.remove(); });
   function playEpisode(gi, ei) {
-    const g = S.groups[gi]; if (!g) return; const ep = g.episodes[ei]; if (!ep) return;
-    S.gi = gi; S.ei = ei; selFrom.value = String(gi); renderEpisodes(); resetAi();
-    const url = ep.url, prox = proxy(url);
-    if (S.hls) { try { S.hls.destroy(); } catch (e) {} S.hls = null; }
-    video.pause(); video.removeAttribute('src'); video.load();
-    if (/m3u8/i.test(url) && window.Hls && Hls.isSupported()) {
-      S.hls = new Hls({ maxBufferLength: 30 });
-      S.hls.loadSource(prox); S.hls.attachMedia(video);
-      S.hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
-      S.hls.on(Hls.Events.ERROR, (_e, d) => { if (d && d.fatal) logAI('⚠ 播放出错：' + esc(d.details || d.type || ''), 'err'); });
-    } else {
-      video.src = prox; video.play().catch(() => {});
-    }
-    logAI('▶ 播放：' + esc(S.detail.name) + ' · ' + esc(ep.name) + '（' + esc(g.from) + '）', 'sys');
-    ensureLearn();
+    try {
+      const g = S.groups[gi]; if (!g) return; const ep = g.episodes[ei]; if (!ep) return;
+      S.gi = gi; S.ei = ei; selFrom.value = String(gi); renderEpisodes(); resetAi();
+      const oldCover = document.getElementById('playCover'); if (oldCover) oldCover.remove();
+      const url = ep.url, prox = proxy(url);
+      logAI('▶ 播放：' + esc(S.detail ? S.detail.name : '') + ' · ' + esc(ep.name) + '（' + esc(g.from) + '）', 'sys');
+      if (S.hls) { try { S.hls.destroy(); } catch (e) {} S.hls = null; }
+      video.pause(); video.removeAttribute('src'); video.load();
+      if (/m3u8/i.test(url) && window.Hls && Hls.isSupported()) {
+        S.hls = new Hls({ maxBufferLength: 30 });
+        S.hls.on(Hls.Events.MANIFEST_PARSED, () => tryPlay());
+        S.hls.on(Hls.Events.ERROR, (_e, d) => { if (d && d.fatal) logAI('⚠ 播放出错：' + esc(d.details || d.type || '') + '（可换一条线路试试）', 'err'); });
+        S.hls.loadSource(prox); S.hls.attachMedia(video);
+      } else {
+        if (/m3u8/i.test(url)) logAI('⚠ hls.js 未加载或不被支持，m3u8 无法播放', 'err');
+        video.src = prox; tryPlay();
+      }
+      ensureLearn();
+    } catch (e) { logAI('❌ 播放失败：' + esc(e.message), 'err'); toast('播放失败：' + e.message, true); }
   }
 
   /* ── AI 一起看：学习 + 弹幕 ── */
