@@ -17,7 +17,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const BASE = "/plugins/yingshicang";
 const here = dirname(fileURLToPath(import.meta.url));
 const viewsDir = join(here, "views");
@@ -456,9 +456,12 @@ export async function apply(ctx: Context): Promise<void> {
         items.push(item);
       }
     });
-    const rank = (x: SearchItem): number => (x.name.includes(wd) ? 0 : 1);
-    items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "zh"));
-    return { items, queried: sites.length };
+    // 有些采集站会忽略 wd 直接返回“最新更新”，所以只要有片名命中关键词的结果，就把不相关的过滤掉
+    const lower = wd.toLowerCase();
+    const hit = items.filter((x) => x.name.toLowerCase().includes(lower));
+    const finalItems = hit.length ? hit : items;
+    finalItems.sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name, "zh"));
+    return { items: finalItems, queried: sites.length };
   };
 
   type Episode = { name: string; url: string };
@@ -712,14 +715,26 @@ export async function apply(ctx: Context): Promise<void> {
       return new URLSearchParams();
     }
   };
+  /**
+   * 注意：宿主 ctx.web.api() 只注册 POST、ctx.web.page() 只注册 GET（core/runtime.ts）。
+   * 这里每个接口同时注册 GET + POST，由各 handler 自己判断 req.method。
+   */
   const api = (path: string, fn: (req: any, res: any, c: any) => Promise<void>): void => {
-    ctx.web.api(`${BASE}${path}`, async (req: any, res: any, c: any) => {
+    const full = `${BASE}${path}`;
+    const wrap = async (req: any, res: any, c: any): Promise<void> => {
       try {
         await fn(req, res, c);
       } catch (e: any) {
-        json(res, 500, { ok: false, error: String(e?.message || e) });
+        try {
+          if (!res.headersSent) json(res, 500, { ok: false, error: String(e?.message || e) });
+          else if (!res.writableEnded) res.end();
+        } catch {
+          /* ignore */
+        }
       }
-    });
+    };
+    ctx.web.page(full, wrap, undefined as any);
+    ctx.web.api(full, wrap);
   };
 
   const pageState = async (): Promise<any> => {
@@ -845,7 +860,7 @@ export async function apply(ctx: Context): Promise<void> {
     await serveFile(res, join(viewsDir, "page.html"), "text/html; charset=utf-8");
   };
   ctx.web.page(`${BASE}/`, servePage, { title: "影视仓", navigation: true });
-  ctx.web.page(`${BASE}/settings`, servePage, { title: "影视仓", settings: true, navigation: true });
+  ctx.web.page(`${BASE}/settings`, servePage, { title: "影视仓设置", settings: true, navigation: false });
   ctx.web.page(`${BASE}/hls.min.js`, async (_req: any, res: any) => {
     await serveFile(res, join(viewsDir, "hls.min.js"), "application/javascript; charset=utf-8");
   });
@@ -854,7 +869,7 @@ export async function apply(ctx: Context): Promise<void> {
   });
 
   /* ---------- 播放代理必须原样输出二进制，不走 JSON 包装 ---------- */
-  ctx.web.api(`${BASE}/api/proxy`, async (req: any, res: any, c: any) => {
+  const proxyHandler = async (req: any, res: any, c: any): Promise<void> => {
     try {
       const p = qs(req);
       await handleProxy(req, res, p.get("url") || "", c?.signal);
@@ -863,12 +878,15 @@ export async function apply(ctx: Context): Promise<void> {
         if (!res.headersSent) {
           res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
           res.end("proxy failed: " + String(e?.message || e));
-        }
+        } else if (!res.writableEnded) res.end();
       } catch {
         /* ignore */
       }
     }
-  });
+  };
+  // 代理要同时支持 GET（hls.js 拉 m3u8/ts、<video> 拉 mp4）与 POST
+  ctx.web.page(`${BASE}/api/proxy`, proxyHandler);
+  ctx.web.api(`${BASE}/api/proxy`, proxyHandler);
 
   /* ---------- 给聊天 AI 的工具（可选能力，失败不影响主功能） ---------- */
   try {
