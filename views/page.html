@@ -21,6 +21,8 @@
   header h1 { font-size:18px; margin:0 6px 0 0; white-space:nowrap; }
   header h1 span { color:var(--accent); }
   #q { width:260px; }
+  .qbar { display:flex; align-items:center; gap:0 2px; flex-wrap:wrap; }
+  .qbar .switch { margin:2px 10px 2px 0; font-size:13px; white-space:nowrap; }
   .grow { flex:1; }
   .muted { color:var(--dim); font-size:12.5px; }
   main { padding:16px 18px 40px; }
@@ -94,6 +96,12 @@
   <h1>🎬 影<span>视</span>仓</h1>
   <input id="q" type="text" placeholder="搜电影 / 剧集 / 综艺…（回车搜索）" />
   <button id="btnSearch" class="primary">搜索</button>
+  <span class="qbar" id="qbar" title="只显示勾选了画质的资源（勾选变化会自动重新搜索）">
+    <label class="switch"><input type="checkbox" id="qLow" /> 1080P以下</label>
+    <label class="switch"><input type="checkbox" id="q1080" /> 1080P</label>
+    <label class="switch"><input type="checkbox" id="q2k" /> 2K</label>
+    <label class="switch"><input type="checkbox" id="q4k" /> 4K</label>
+  </span>
   <button id="btnBack" class="hidden">← 返回搜索</button>
   <span class="grow"></span>
   <span id="srcInfo" class="muted">线路未加载</span>
@@ -148,14 +156,7 @@
       <div class="row"><span class="lb">字号</span><input id="inpFs" type="number" min="14" max="56" step="1" /> <span class="muted">px（视频里拖“⇕ AI弹幕位置”也能调位置）</span></div>
       <div class="row"><label class="switch"><input type="checkbox" id="cbRand" /> 弹幕随机多轨（否则固定一条）</label></div>
 
-      <hr class="sep" />
-      <div class="row"><span class="lb">画质筛选</span>
-        <label class="switch"><input type="checkbox" id="qLow" /> 1080P以下</label>
-        <label class="switch"><input type="checkbox" id="q1080" /> 1080P</label>
-        <label class="switch"><input type="checkbox" id="q2k" /> 2K</label>
-        <label class="switch"><input type="checkbox" id="q4k" /> 4K</label>
-      </div>
-      <div class="row"><label class="switch"><input type="checkbox" id="cbSpeed" /> 按缓存速度排序（测速前 <input id="inpProbe" type="number" min="0" max="24" step="1" style="width:56px" /> 条候选）</label></div>
+      <div class="row"><span class="lb">搜索排序</span><label class="switch"><input type="checkbox" id="cbSpeed" /> 按缓存速度排序（测速前 <input id="inpProbe" type="number" min="0" max="24" step="1" style="width:56px" /> 条候选）</label></div>
       <div class="row"><label class="switch"><input type="checkbox" id="cbAd" /> 自动跳过广告片段</label></div>
       <div class="row"><span class="lb">闲置休眠</span><input id="inpIdle" type="number" min="0" max="1440" step="1" /> <span class="muted">分钟没使用就休眠（0=不休眠），有请求立刻唤醒</span></div>
       <div class="row"><span class="lb">缓存目录</span><input id="inpDir" type="text" placeholder="留空 = 插件目录 data" style="flex:1;min-width:60px" /><button id="btnDir">保存并迁移</button></div>
