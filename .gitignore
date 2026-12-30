@@ -1,0 +1,6 @@
+# 插件运行期数据与依赖，不提交
+data/
+node_modules/
+*.log
+*.bak-*
+.DS_Store
