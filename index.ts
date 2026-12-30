@@ -17,7 +17,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.2";
+const VERSION = "0.1.3";
 const BASE = "/plugins/yingshicang";
 const here = dirname(fileURLToPath(import.meta.url));
 const viewsDir = join(here, "views");

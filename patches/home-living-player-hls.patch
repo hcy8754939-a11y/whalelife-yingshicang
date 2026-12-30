@@ -1,0 +1,74 @@
+﻿git : warning: in the working copy of 'home-living-player.mjs.orig-bak-20261230', LF will be replaced by CRLF the next 
+time Git touches it
+所在位置 行:1 字符: 96
++ ... cation $bk; git diff --no-index -- 'home-living-player.mjs.orig-bak-2 ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: in the... Git touches it:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: in the working copy of 'D:\AI\whalelife-v0.1.20\plugins\home\web\living-player.mjs', LF will be replaced by CR
+LF the next time Git touches it
+diff --git a/home-living-player.mjs.orig-bak-20261230 "b/D:\\AI\\whalelife-v0.1.20\\plugins\\home\\web\\living-player.mjs"
+index a0b222a..c675823 100644
+--- a/home-living-player.mjs.orig-bak-20261230
++++ "b/D:\\AI\\whalelife-v0.1.20\\plugins\\home\\web\\living-player.mjs"
+@@ -1,6 +1,18 @@
+ /*! Copyright (c) 2026 WhaleLife Home contributors. SPDX-License-Identifier: AGPL-3.0-only. See LICENSE-ADDITIONAL. */
+ import {watchFrames,recentLines} from './watch-frames.mjs';
+ import {clientId} from './home-runtime.mjs';
++// 褰辫浠撹仈鍔細鐢佃閬囧埌 m3u8 鐩撮摼锛堝奖瑙嗕粨鎶曞睆锛夋椂锛屾寜闇€鍔犺浇鍚屾簮鐨?hls.js 鎾斁銆?+let hlsScript;
++export function ensureHls(){
++ if(typeof window!=='undefined'&&window.Hls)return Promise.resolve(window.Hls);
++ hlsScript??=new Promise((ok,no)=>{
++  const s=document.createElement('script');s.src='/plugins/yingshicang/hls.min.js';s.async=true;
++  s.onload=()=>window.Hls?ok(window.Hls):no(Error('hls.js 鏈氨缁?));
++  s.onerror=()=>{hlsScript=null;s.remove();no(Error('hls.js 鍔犺浇澶辫触'))};
++  document.head.append(s);
++ });
++ return hlsScript;
++}
+ export async function shelfRequest(cmd,signal){
+  const r=await fetch('./media-shelf',cmd?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd),keepalive:cmd.op==='progress',signal}:{cache:'no-store',signal});
+  const j=await r.json();if(!r.ok)throw Error(j.error||'璇诲彇鐗囧崟澶辫触');return j;
+@@ -46,7 +58,7 @@ export function livingPlayer(screen,publish,status){
+   return {...snap,version:1,subtitles:withText?recentLines(video,subtitles):[],subtitleName:subtitles?.name||''};
+  }
+  function caption(key,value){if(key===source)subtitles=value}
+- let watchdog=0,video=null,iframe=null,request=null,objectURL='',source='',lastSave=-1,lastTime=-1,observed='idle',meta={},known=false;
++ let watchdog=0,video=null,iframe=null,request=null,objectURL='',source='',lastSave=-1,lastTime=-1,observed='idle',meta={},known=false,playerHls=null;
+  // Autoplay must not depend on activation surviving a fetch. A failed
+  // unmute keeps the picture running and the sound button available.
+  let pendingAudio=false;
+@@ -98,6 +110,7 @@ export function livingPlayer(screen,publish,status){
+    memory?.write(video.currentTime,video.muted);
+   memory=null;started=false;
+   request?.abort();request=null;
++  if(playerHls){try{playerHls.destroy()}catch{}playerHls=null}
+   if(video){save(video.ended);const old=video;video=null;old.muted=true;old.pause();old.removeAttribute('src');old.load();old.remove()}
+   iframe?.remove();iframe=null;if(objectURL){URL.revokeObjectURL(objectURL);objectURL=''}
+   if(source)signal('paused');source='';known=false;observed='idle';
+@@ -177,7 +190,24 @@ export function livingPlayer(screen,publish,status){
+     }
+     if(automatic){signal('error','瑙嗛杞藉叆澶辫触 路 '+(v.error?.code||'鏃犳硶瑙ｇ爜'));return}
+     signal('error');status('瑙嗛鏃犳硶鎾斁銆?);if(embed){video=null;v.remove();official(embed)}});
+-   screen.append(v);v.src=url;
++   screen.append(v);
++   if(src.kind==='direct'&&/m3u8/i.test(url)){
++    // 褰辫浠撴姇灞忕殑鐩撮摼锛堢粡 /plugins/yingshicang/api/proxy 杞彂锛夌敤 hls.js 鎾斁銆?+    try{
++     const Hls=await ensureHls();if(ctl.signal.aborted||video!==v)return;
++     const h=new Hls({maxBufferLength:30});
++     playerHls=h;
++     h.on(Hls.Events.MANIFEST_PARSED,()=>{if(video===v&&!ctl.signal.aborted&&autoplay)void play()});
++     h.on(Hls.Events.ERROR,(_e,d)=>{
++      if(!d||!d.fatal||video!==v||ctl.signal.aborted)return;
++      if(playerHls===h){try{h.destroy()}catch{}playerHls=null}
++      signal('error','HLS 鎾斁鍑洪敊 路 '+(d.details||d.type||''));status('瑙嗛鏃犳硶鎾斁銆?);
++     });
++     h.attachMedia(v);h.loadSource(url);
++    }catch(e){if(!ctl.signal.aborted){status('瑙嗛鏃犳硶鎾斁锛?+(e?.message||e));signal('error',e?.message||'HLS 鍔犺浇澶辫触')}}
++    return;
++   }
++   v.src=url;
+    if(autoplay)await play();
+   }catch(e){if(!ctl.signal.aborted){status(e.message);signal('error',e.message)}}
+  }

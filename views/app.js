@@ -209,6 +209,43 @@
     } catch (e) { logAI('❌ 播放失败：' + esc(e.message), 'err'); toast('播放失败：' + e.message, true); }
   }
 
+  /* ── 投屏到「家」插件的电视 ── */
+  const hex32 = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+  function isTvItem(it, assets) {
+    const a = (assets || []).find((x) => x.id === it.assetId) || { name: '' };
+    if (it.device !== undefined) return it.device === 'tv';
+    return /电视|(?:^|[^a-z])tv(?:$|[^a-z])|television/i.test(a.name) && !/柜|墙|架|遥控|cabinet|stand|wall|remote/i.test(a.name);
+  }
+  async function castToHome() {
+    const g = S.groups[S.gi]; const ep = g && g.episodes[S.ei];
+    if (!S.detail || !ep) { toast('先打开一部片子并选中剧集', true); return; }
+    const btn = $('btnCast'); btn.disabled = true;
+    try {
+      const abs = location.origin + proxy(ep.url);
+      const lay = await fetchJson('/plugins/home/furniture');
+      if (!lay || !lay.items) throw new Error('没有检测到「家」插件');
+      const tv = lay.items.find((it) => isTvItem(it, lay.assets));
+      if (!tv) throw new Error('「家」里没找到电视家具（请先在「家」里放一台电视）');
+      // 1) 顺手登记进「家」的片单：电视面板能看到片名/剧集，住户陪看也用这些资料
+      try {
+        await postJson('/plugins/home/media-shelf', { op: 'add', source: abs, title: S.detail.name || '', episode: ep.name || '', intro: (S.detail.content || '').slice(0, 600) });
+      } catch (e) {}
+      // 2) 电视开机 + 换到这一台（复用已有的开机会话，否则新开）
+      const room = await fetchJson('/plugins/home/room-state');
+      const session = room && room.tv && room.tv.id === tv.id ? room.tv.session : hex32();
+      const ops = [];
+      if (!room.tv || room.tv.id !== tv.id) ops.push({ op: hex32(), type: 'tv-open', id: tv.id, session, standby: false });
+      ops.push({ op: hex32(), type: 'tv-tune', id: tv.id, session, video: abs });
+      const rr = await postJson('/plugins/home/room-state', ops);
+      if (rr && rr.error) throw new Error(rr.error);
+      logAI('📺 已投到「家」的客厅电视：' + esc(S.detail.name) + ' · ' + esc(ep.name) + '。打开左侧导航里的「家」就能看到电视在播', 'sys');
+      toast('已投到家里的电视，打开「家」观看');
+    } catch (e) {
+      toast('投屏失败：' + e.message, true); logAI('❌ 投屏失败：' + esc(e.message), 'err');
+    } finally { btn.disabled = false; }
+  }
+  $('btnCast').addEventListener('click', castToHome);
+
   /* ── AI 一起看：学习 + 弹幕 ── */
   async function ensureLearn() {
     if (!S.cfg || !S.cfg.aiWatch || !S.cfg.aiLearn || !S.detail) return;

@@ -38,6 +38,14 @@ dueTime = t + L      // L = 该模型的延迟（modelLatency[model] 或 aiLaten
 
 AI 生成的这条弹幕会绑在 `dueTime` 这个时间点上：只有播放器真正播到 `dueTime`（即观众进度到了那一刻）才放出这条弹幕，所以它“看上去”刚好出现在 AI 说那句话的剧情时刻，而实际上 AI 是提前 `L` 秒就开始“想”了。页面上「AI 观看进度 / 观众 / 领先 Xs」就是这个领先量；跳转进度条时尚未到点的弹幕会被丢弃。
 
+## 投到「家」里的电视（联动 home 插件）
+
+播放页线路选择旁有 **「📺 投到家里的电视」**：把当前剧集投到 WhaleLife「家」（home）插件客厅里的 3D 电视上播放。
+
+- 前端点按钮后：读取 `/plugins/home/furniture` 找到电视家具（按 `device==='tv'` 或名字含“电视/TV”识别）→ 把影片登记进 `/plugins/home/media-shelf` 片单（片名/剧集/简介，电视面板和住户陪看都会用）→ 向 `/plugins/home/room-state` 发 `tv-open`（必要时）+ `tv-tune`，把电视换到 `http://127.0.0.1:9270/plugins/yingshicang/api/proxy?url=<剧集 m3u8>`。
+- 「家」的电视原本用原生 `<video>`，播不了 m3u8。因此需要给 `home/web/living-player.mjs` 打一个小补丁：`kind==='direct'` 且 URL 含 `m3u8` 时，按需加载本插件的 `hls.min.js`（同源）并用 hls.js 播放；`clear()` 时销毁实例。补丁见本仓库 `patches/home-living-player-hls.patch`（`git apply` 到 home 插件目录；如「家」插件升级覆盖了该文件，需要重新应用）。
+- 之后打开控制台左侧的「家」，客厅电视会自行开机并播放；AI 住户的「陪看」（视觉/字幕/弹幕）同样适用于投屏内容。
+
 ## 线路发现
 
 线路来自多仓（游魂多仓、游魂仓群、小盒子多仓、拾光多仓等），只保留可直接播放的 m3u8/mp4/flv/ts 直链，结果缓存到 `data/sources.json`（默认 6 小时）。
