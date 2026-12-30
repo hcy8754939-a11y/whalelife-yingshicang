@@ -17,6 +17,10 @@
   const cbWatch = $('cbWatch'), cbComment = $('cbComment'), cbLearn = $('cbLearn'), selModel = $('selModel');
   const inpLat = $('inpLat'), inpEvery = $('inpEvery'), rngTop = $('rngTop'), topVal = $('topVal'), inpFs = $('inpFs'), cbRand = $('cbRand');
   const aiProg = $('aiProg'), aiLog = $('aiLog'), learnedNum = $('learnedNum'), learnedList = $('learnedList'), srcInfo = $('srcInfo');
+  const qLow = $('qLow'), q1080 = $('q1080'), q2k = $('q2k'), q4k = $('q4k'), cbSpeed = $('cbSpeed'), inpProbe = $('inpProbe'), cbAd = $('cbAd'), inpIdle = $('inpIdle');
+  const inpDir = $('inpDir'), btnDir = $('btnDir'), dirNow = $('dirNow');
+  const ckBaidu = $('ckBaidu'), ckBaiduC = $('ckBaiduC'), ckAliyun = $('ckAliyun'), ckAliyunC = $('ckAliyunC'), ckQuark = $('ckQuark'), ckQuarkC = $('ckQuarkC');
+  const btnDrvSave = $('btnDrvSave'), btnDrvCheck = $('btnDrvCheck'), drvMsg = $('drvMsg');
 
   let toastTimer = 0;
   function toast(msg, err) {
@@ -33,6 +37,7 @@
     cfg: null, models: [], currentModel: '', lead: 8, learnedCount: 0,
     detail: null, groups: [], gi: 0, ei: 0, hls: null, learnAsked: new Set(),
     ai: { running: false, lastReqAt: 0, queue: [], history: [] }, drag: null,
+    personaName: 'AI', cacheDir: '', adRanges: [], adDone: {},
   };
 
   function logAI(html, cls) {
@@ -63,6 +68,18 @@
     inpLat.value = S.lead; inpEvery.value = S.cfg.commentEverySec; inpFs.value = S.cfg.danmakuFontSize;
     rngTop.value = S.cfg.danmakuTop; topVal.textContent = S.cfg.danmakuTop + '%';
     aiBand.style.top = S.cfg.danmakuTop + '%';
+    if (st.personaName) S.personaName = st.personaName;
+    if (st.cacheDir) S.cacheDir = st.cacheDir;
+    // 新设置项回填
+    const q = S.cfg.qualities || {};
+    qLow.checked = q.low !== false; q1080.checked = q.hd1080 !== false; q2k.checked = q.k2 !== false; q4k.checked = q.k4 !== false;
+    cbSpeed.checked = !!S.cfg.speedProbe; inpProbe.value = S.cfg.speedProbeCount ?? 8; cbAd.checked = S.cfg.adSkip !== false;
+    inpIdle.value = S.cfg.idleSleepMin ?? 30; inpDir.value = S.cfg.storageDir || '';
+    dirNow.textContent = '当前缓存目录：' + (st.cacheDir || S.cacheDir || '') + (st.sleeping ? '（休眠中）' : '');
+    const dr = S.cfg.drives || {};
+    ckBaidu.checked = !!(dr.baidu && dr.baidu.enabled); ckBaiduC.value = (dr.baidu && dr.baidu.cookie) || '';
+    ckAliyun.checked = !!(dr.aliyun && dr.aliyun.enabled); ckAliyunC.value = (dr.aliyun && dr.aliyun.cookie) || '';
+    ckQuark.checked = !!(dr.quark && dr.quark.enabled); ckQuarkC.value = (dr.quark && dr.quark.cookie) || '';
   }
   async function saveConfig(patch) {
     try { const st = await postJson(api('/api/config'), patch); applyState(st); }
@@ -83,6 +100,48 @@
   inpFs.addEventListener('change', () => saveConfig({ danmakuFontSize: Math.min(56, Math.max(14, Number(inpFs.value) || 26)) }));
   rngTop.addEventListener('input', () => { aiBand.style.top = rngTop.value + '%'; topVal.textContent = rngTop.value + '%'; });
   rngTop.addEventListener('change', () => saveConfig({ danmakuTop: Number(rngTop.value) }));
+
+  /* ── 画质筛选 / 缓存测速 / 广告跳过 / 闲置休眠 / 缓存目录 / 网盘 cookies ── */
+  const qualityPatch = () => ({ qualities: { low: qLow.checked, hd1080: q1080.checked, k2: q2k.checked, k4: q4k.checked } });
+  const saveQuality = async () => { await saveConfig(qualityPatch()); if (q.value.trim()) doSearch(); };
+  qLow.addEventListener('change', saveQuality); q1080.addEventListener('change', saveQuality); q2k.addEventListener('change', saveQuality); q4k.addEventListener('change', saveQuality);
+  cbSpeed.addEventListener('change', () => saveConfig({ speedProbe: cbSpeed.checked }));
+  inpProbe.addEventListener('change', () => saveConfig({ speedProbeCount: Math.max(0, Math.min(24, Number(inpProbe.value) || 0)) }));
+  cbAd.addEventListener('change', () => saveConfig({ adSkip: cbAd.checked }));
+  inpIdle.addEventListener('change', () => saveConfig({ idleSleepMin: Math.max(0, Math.min(1440, Number(inpIdle.value) || 0)) }));
+  btnDir.addEventListener('click', async () => {
+    btnDir.disabled = true;
+    try {
+      const st = await postJson(api('/api/config'), { storageDir: inpDir.value.trim() });
+      if (!st || !st.ok) throw new Error((st && st.error) || '保存失败');
+      applyState(st);
+      toast('缓存目录已保存' + (st.migrated && st.migrated.length ? '，已迁移 ' + st.migrated.join('、') : ''));
+      logAI('💾 数据缓存目录：' + esc(st.cacheDir), 'sys');
+    } catch (e) { toast('保存失败：' + e.message, true); }
+    finally { btnDir.disabled = false; }
+  });
+  const drivesPayload = () => ({
+    drives: {
+      baidu: { enabled: ckBaidu.checked, cookie: ckBaiduC.value.trim() },
+      aliyun: { enabled: ckAliyun.checked, cookie: ckAliyunC.value.trim() },
+      quark: { enabled: ckQuark.checked, cookie: ckQuarkC.value.trim() },
+    },
+  });
+  btnDrvSave.addEventListener('click', async () => { await saveConfig(drivesPayload()); drvMsg.textContent = '网盘设置已保存'; });
+  btnDrvCheck.addEventListener('click', async () => {
+    btnDrvCheck.disabled = true; drvMsg.textContent = '正在检测…';
+    try {
+      await saveConfig(drivesPayload());
+      const out = [];
+      for (const [key, label, ck] of [['baidu', '百度网盘', ckBaidu], ['aliyun', '阿里云盘', ckAliyun], ['quark', '夸克网盘', ckQuark]]) {
+        if (!ck.checked) continue;
+        const r = await postJson(api('/api/drives/check'), { provider: key });
+        out.push(label + '：' + (r.login ? '✅ ' : '⚠️ ') + (r.message || ''));
+      }
+      drvMsg.textContent = out.length ? out.join('　') : '先勾选要用的网盘';
+    } catch (e) { drvMsg.textContent = '检测失败：' + e.message; }
+    finally { btnDrvCheck.disabled = false; }
+  });
 
   /* 拖动 AI 弹幕带调整位置 */
   aiGrip.addEventListener('pointerdown', (e) => {
@@ -112,7 +171,11 @@
       const meta = document.createElement('div'); meta.className = 'meta';
       const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = it.name; nm.title = it.name;
       const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = [it.remarks, it.year, it.type, it.siteName].filter(Boolean).join(' · ');
-      meta.appendChild(nm); meta.appendChild(sub); c.appendChild(pic); c.appendChild(meta);
+      const tags = document.createElement('div'); tags.className = 'tags';
+      if (it.quality) { const t = document.createElement('span'); t.className = 'tag q' + String(it.qkey || ''); t.textContent = it.quality; tags.appendChild(t); }
+      if (it.kbps && it.kbps > 0) { const t = document.createElement('span'); t.className = 'tag spd'; t.textContent = '⚡ ' + (it.kbps >= 1024 ? (it.kbps / 1024).toFixed(1) + 'MB/s' : it.kbps + 'KB/s'); tags.appendChild(t); }
+      else if (it.kbps === 0) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = '测速失败'; tags.appendChild(t); }
+      meta.appendChild(nm); meta.appendChild(sub); if (tags.children.length) meta.appendChild(tags); c.appendChild(pic); c.appendChild(meta);
       c.addEventListener('click', () => openDetail(it.site, it.id));
       cards.appendChild(c);
     }
@@ -123,7 +186,9 @@
     try {
       const r = await fetchJson(api('/api/search?wd=' + encodeURIComponent(wd)));
       if (!r.ok) throw new Error(r.error || '搜索失败');
-      searchHint.textContent = '搜索「' + wd + '」：共 ' + r.items.length + ' 条（查询了 ' + r.queried + ' 个站点）';
+      searchHint.textContent =
+        '搜索「' + wd + '」：共 ' + r.items.length + ' 条（查询 ' + r.queried + ' 个站点' +
+        (r.total ? '，画质筛选前 ' + r.total + ' 条' : '') + (r.probed ? '，本次测速 ' + r.probed + ' 条' : '') + '）—— 已按缓存速度从快到慢排序';
       renderCards(r.items);
       if (!r.items.length) searchHint.textContent += ' —— 没有结果，换个关键词，或点右上角“刷新线路”';
     } catch (e) { searchHint.textContent = '搜索失败：' + e.message; }
@@ -182,6 +247,14 @@
     b.addEventListener('click', (e) => { e.stopPropagation(); b.remove(); tryPlay(); });
     playerWrap.appendChild(b);
   }
+  /** m3u8 片段地址里出现广告特征词的，视为广告片段 */
+  function isAdUrl(u) {
+    const path = String(u || '').split('?')[0];
+    return (
+      /(?:^|[\/_.-])(?:ads?|adv|advert(?:isement|ising)?|guanggao|pre[-_]?roll|mid[-_]?roll|sponsor(?:ed)?|promo)(?:[\/_.-]|$)/i.test(path) ||
+      /(?:^|[\/_.-])(?:ad|ads)[-_]?(?:seg|segments?|video|part|clip)/i.test(path)
+    );
+  }
   function tryPlay() {
     const p = video.play();
     if (p && p.catch) p.catch(() => { logAI('ℹ 浏览器拦截了自动播放，点画面中间的「▶ 点击播放」即可开始', 'sys'); showPlayCover(); });
@@ -198,8 +271,22 @@
       video.pause(); video.removeAttribute('src'); video.load();
       if (/m3u8/i.test(url) && window.Hls && Hls.isSupported()) {
         S.hls = new Hls({ maxBufferLength: 30 });
+        S.adRanges = []; S.adDone = {};
         S.hls.on(Hls.Events.MANIFEST_PARSED, () => tryPlay());
         S.hls.on(Hls.Events.ERROR, (_e, d) => { if (d && d.fatal) logAI('⚠ 播放出错：' + esc(d.details || d.type || '') + '（可换一条线路试试）', 'err'); });
+        // 拿到播放列表后，把地址带广告特征的片段时间段记下来（播放到这些时间段就自动跳过）
+        S.hls.on(Hls.Events.LEVEL_LOADED, (_e, d) => {
+          try {
+            const frags = (d && d.details && d.details.fragments) || [];
+            const ranges = [];
+            for (const f of frags) {
+              let u = String(f.url || '');
+              try { u = decodeURIComponent(u); } catch (e) {}
+              if (isAdUrl(u)) ranges.push({ s: Number(f.start) || 0, e: (Number(f.start) || 0) + (Number(f.duration) || 0) });
+            }
+            if (ranges.length) S.adRanges = ranges;
+          } catch (e) {}
+        });
         S.hls.loadSource(prox); S.hls.attachMedia(video);
       } else {
         if (/m3u8/i.test(url)) logAI('⚠ hls.js 未加载或不被支持，m3u8 无法播放', 'err');
@@ -265,7 +352,7 @@
     S.ai.running = true; const t = video.currentTime; S.ai.lastReqAt = t;
     const g = S.groups[S.gi]; const ep = g ? g.episodes[S.ei] : null;
     try {
-      const r = await postJson(api('/api/ai/comment'), { title: S.detail.name, episode: ep ? ep.name : '', content: S.detail.content, humanTime: Math.round(t * 10) / 10, history: S.ai.history.slice(-6) });
+      const r = await postJson(api('/api/ai/comment'), { title: S.detail.name, episode: ep ? ep.name : '', content: S.detail.content, humanTime: Math.round(t * 10) / 10, history: S.ai.history.slice(-6), personaName: S.personaName || '' });
       if (!r.ok) throw new Error(r.error || 'AI 没回复');
       S.ai.history.push(r.text); if (S.ai.history.length > 10) S.ai.history.shift();
       S.ai.queue.push({ text: r.text, dueTime: r.dueTime, model: r.modelName });
@@ -280,7 +367,7 @@
     const fs = (S.cfg && S.cfg.danmakuFontSize) || 26;
     const lanes = S.cfg && S.cfg.danmakuLaneRandom ? 3 : 1; const lane = Math.floor(Math.random() * lanes);
     const el = document.createElement('div'); el.className = 'dm'; el.style.fontSize = fs + 'px'; el.style.top = (lane * (fs + 10)) + 'px';
-    const tag = document.createElement('b'); tag.textContent = 'AI'; el.appendChild(tag); el.appendChild(document.createTextNode(item.text));
+    const tag = document.createElement('b'); tag.textContent = S.personaName || 'AI'; el.appendChild(tag); el.appendChild(document.createTextNode(item.text));
     aiLanes.appendChild(el);
     const ew = el.offsetWidth || 180;
     const anim = el.animate([{ transform: 'translateX(' + W + 'px)' }, { transform: 'translateX(' + (-ew) + 'px)' }], { duration: 9000, easing: 'linear' });
@@ -290,6 +377,16 @@
 
   setInterval(() => {
     const t = video.currentTime || 0;
+    // 广告自动跳过
+    if (S.cfg && S.cfg.adSkip !== false && S.adRanges.length && !video.paused && !video.seeking) {
+      for (const r of S.adRanges) {
+        if (r.e > r.s && t >= r.s - 0.25 && t < r.e - 0.15) {
+          video.currentTime = r.e + 0.05;
+          if (!S.adDone[r.s]) { S.adDone[r.s] = 1; logAI('⏩ 已自动跳过广告片段（约 ' + Math.max(1, Math.round(r.e - r.s)) + ' 秒）', 'sys'); }
+          break;
+        }
+      }
+    }
     while (S.ai.queue.length && S.ai.queue[0].dueTime <= t + 0.05) shoot(S.ai.queue.shift());
     if (S.detail) {
       const on = S.cfg && S.cfg.aiWatch;
@@ -317,6 +414,13 @@
   (async function init() {
     try { const st = await fetchJson(api('/api/state')); applyState(st); }
     catch (e) { toast('加载状态失败：' + e.message, true); }
+    // 当前使用的 AI 人格名（弹幕前缀显示人格名，如「鲸鲸」）
+    try {
+      const mc = await fetchJson('/api/model-config');
+      const list = (mc && mc.personas) || [];
+      const cur = list.find((x) => x.id === mc.activePersona) || list[0];
+      if (cur && cur.name) S.personaName = cur.name;
+    } catch (e) { /* 用后端给的默认名 */ }
     try {
       const r = await fetchJson(api('/api/sources'));
       if (r.ok) srcInfo.textContent = '线路 ' + r.lines + ' 条 · 采集站 ' + r.sites.length + ' 个';

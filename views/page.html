@@ -64,6 +64,14 @@
   .row input[type=number] { width:78px; }
   .row select { flex:1; min-width:0; }
   .switch { display:inline-flex; align-items:center; gap:6px; margin:4px 12px 4px 0; cursor:pointer; user-select:none; }
+  .sep { border:0; border-top:1px dashed var(--line); margin:10px 0; }
+  input[type=password] { background:#10131a; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font:inherit; font-size:12px; }
+  .card .tags { display:flex; gap:4px; align-items:center; margin-top:3px; flex-wrap:wrap; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:6px; background:#222838; color:var(--fg); border:1px solid var(--line); }
+  .tag.q4k { background:#3b1f5e; border-color:#6b3fa0; }
+  .tag.q2k { background:#123a5c; border-color:#2e6ea6; }
+  .tag.q1080 { background:#1c4a2a; border-color:#3f8a57; }
+  .tag.spd { background:#2c2a18; border-color:#7a6a2a; color:#ffd772; }
   .ai-prog { font-size:12.5px; color:var(--fg); background:#0f1218; border:1px dashed var(--line); border-radius:8px; padding:6px 10px; margin:8px 0; line-height:1.6; }
   .ai-prog b { color:var(--accent); }
   .log { margin-top:8px; max-height:220px; overflow:auto; font-size:12.5px; }
@@ -139,6 +147,26 @@
       <div class="row"><span class="lb">弹幕位置</span><input id="rngTop" type="range" min="0" max="90" step="1" /> <span id="topVal" class="muted"></span></div>
       <div class="row"><span class="lb">字号</span><input id="inpFs" type="number" min="14" max="56" step="1" /> <span class="muted">px（视频里拖“⇕ AI弹幕位置”也能调位置）</span></div>
       <div class="row"><label class="switch"><input type="checkbox" id="cbRand" /> 弹幕随机多轨（否则固定一条）</label></div>
+
+      <hr class="sep" />
+      <div class="row"><span class="lb">画质筛选</span>
+        <label class="switch"><input type="checkbox" id="qLow" /> 1080P以下</label>
+        <label class="switch"><input type="checkbox" id="q1080" /> 1080P</label>
+        <label class="switch"><input type="checkbox" id="q2k" /> 2K</label>
+        <label class="switch"><input type="checkbox" id="q4k" /> 4K</label>
+      </div>
+      <div class="row"><label class="switch"><input type="checkbox" id="cbSpeed" /> 按缓存速度排序（测速前 <input id="inpProbe" type="number" min="0" max="24" step="1" style="width:56px" /> 条候选）</label></div>
+      <div class="row"><label class="switch"><input type="checkbox" id="cbAd" /> 自动跳过广告片段</label></div>
+      <div class="row"><span class="lb">闲置休眠</span><input id="inpIdle" type="number" min="0" max="1440" step="1" /> <span class="muted">分钟没使用就休眠（0=不休眠），有请求立刻唤醒</span></div>
+      <div class="row"><span class="lb">缓存目录</span><input id="inpDir" type="text" placeholder="留空 = 插件目录 data" style="flex:1;min-width:60px" /><button id="btnDir">保存并迁移</button></div>
+      <div class="row muted" id="dirNow" style="font-size:11px"></div>
+      <hr class="sep" />
+      <div class="row"><span class="lb">网盘 Cookies</span><span class="muted">勾选并在后面填自己的 cookie，可点「检测登录」验证</span></div>
+      <div class="row"><label class="switch" style="margin-right:2px"><input type="checkbox" id="ckBaidu" /> 百度网盘</label><input id="ckBaiduC" type="password" placeholder="BDUSS=…" style="flex:1;min-width:40px" /></div>
+      <div class="row"><label class="switch" style="margin-right:2px"><input type="checkbox" id="ckAliyun" /> 阿里云盘</label><input id="ckAliyunC" type="password" placeholder="cookie…" style="flex:1;min-width:40px" /></div>
+      <div class="row"><label class="switch" style="margin-right:2px"><input type="checkbox" id="ckQuark" /> 夸克网盘</label><input id="ckQuarkC" type="password" placeholder="cookie…" style="flex:1;min-width:40px" /></div>
+      <div class="row"><button id="btnDrvSave">保存网盘设置</button><button id="btnDrvCheck">检测登录</button></div>
+      <div class="row muted" id="drvMsg" style="font-size:11.5px"></div>
 
       <div class="ai-prog" id="aiProg">AI 观看进度：—</div>
 

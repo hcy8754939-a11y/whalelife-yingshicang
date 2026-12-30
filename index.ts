@@ -13,18 +13,19 @@
 import type { Context } from "whalelife";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.3";
+const VERSION = "0.2.0";
 const BASE = "/plugins/yingshicang";
 const here = dirname(fileURLToPath(import.meta.url));
 const viewsDir = join(here, "views");
-const dataDir = join(here, "data");
-const configFile = join(dataDir, "config.json");
-const sourcesFile = join(dataDir, "sources.json");
-const learnedFile = join(dataDir, "learned.json");
+/** 配置文件固定放在插件目录 data/ 下（设置本身不能跟着缓存目录跑） */
+const defaultDataDir = join(here, "data");
+const configFile = join(defaultDataDir, "config.json");
+/** 可随设置迁移的缓存文件（相对缓存目录） */
+const CACHE_FILES = ["sources.json", "learned.json", "speedcache.json"] as const;
 
 const UA = "okhttp/3.15";
 const MAX_AUTO_SITES = 90;
@@ -55,7 +56,27 @@ type YscConfig = {
   sourcesTtlMin: number;
   /** 搜索单个站点超时(ms) */
   searchTimeoutMs: number;
+  /** 画质筛选：只显示勾选了画质的资源（low=1080P 以下/未标注，hd1080=1080P，k2=2K，k4=4K） */
+  qualities: Record<QualityKey, boolean>;
+  /** 搜索结果按「缓存速度」排序（对前若干条候选实际测速，越快越靠前） */
+  speedProbe: boolean;
+  /** 每次搜索测速的候选数量（0=不测速） */
+  speedProbeCount: number;
+  /** 单个候选的测速超时(ms) */
+  speedTimeoutMs: number;
+  /** 播放时自动跳过广告片段（按 m3u8 片段地址识别） */
+  adSkip: boolean;
+  /** 闲置多少分钟没使用就休眠（0=不休眠）；休眠只释放内存缓存，有请求立即唤醒 */
+  idleSleepMin: number;
+  /** 数据缓存目录（空=插件目录 data）。sources/learned/speedcache 放在这里 */
+  storageDir: string;
+  /** 自己的网盘 cookies（百度 / 阿里云盘 / 夸克） */
+  drives: DrivesConfig;
 };
+
+type QualityKey = "low" | "hd1080" | "k2" | "k4";
+type DriveAuth = { enabled: boolean; cookie: string };
+type DrivesConfig = { baidu: DriveAuth; aliyun: DriveAuth; quark: DriveAuth };
 
 const DEFAULTS: YscConfig = {
   aiWatch: false,
@@ -70,6 +91,14 @@ const DEFAULTS: YscConfig = {
   danmakuFontSize: 26,
   sourcesTtlMin: 360,
   searchTimeoutMs: 6000,
+  qualities: { low: true, hd1080: true, k2: true, k4: true },
+  speedProbe: true,
+  speedProbeCount: 8,
+  speedTimeoutMs: 1800,
+  adSkip: true,
+  idleSleepMin: 30,
+  storageDir: "",
+  drives: { baidu: { enabled: false, cookie: "" }, aliyun: { enabled: false, cookie: "" }, quark: { enabled: false, cookie: "" } },
 };
 
 type LineItem = { name: string; url: string };
@@ -249,12 +278,14 @@ function sitesFromConfig(obj: any, lineName: string, baseUrl: string): SiteItem[
 /* ───────────────────────── 插件主体 ───────────────────────── */
 
 export async function apply(ctx: Context): Promise<void> {
-  await mkdir(dataDir, { recursive: true });
+  await mkdir(defaultDataDir, { recursive: true });
   await mkdir(viewsDir, { recursive: true });
 
   /* ---------- 配置 ---------- */
   const normalizeConfig = (raw: any): YscConfig => {
     const c = raw && typeof raw === "object" ? raw : {};
+    const qraw = c.qualities && typeof c.qualities === "object" ? c.qualities : {};
+    const draw = c.drives && typeof c.drives === "object" ? c.drives : {};
     const ml: Record<string, number> = {};
     if (c.modelLatency && typeof c.modelLatency === "object") {
       for (const [k, v] of Object.entries(c.modelLatency)) {
@@ -275,6 +306,23 @@ export async function apply(ctx: Context): Promise<void> {
       danmakuFontSize: clampNum(c.danmakuFontSize, 14, 56, DEFAULTS.danmakuFontSize),
       sourcesTtlMin: clampNum(c.sourcesTtlMin, 10, 7 * 24 * 60, DEFAULTS.sourcesTtlMin),
       searchTimeoutMs: clampNum(c.searchTimeoutMs, 1500, 20000, DEFAULTS.searchTimeoutMs),
+      qualities: {
+        low: qraw.low !== false,
+        hd1080: qraw.hd1080 !== false,
+        k2: qraw.k2 !== false,
+        k4: qraw.k4 !== false,
+      },
+      speedProbe: c.speedProbe !== false,
+      speedProbeCount: Math.round(clampNum(c.speedProbeCount, 0, 24, DEFAULTS.speedProbeCount)),
+      speedTimeoutMs: clampNum(c.speedTimeoutMs, 600, 8000, DEFAULTS.speedTimeoutMs),
+      adSkip: c.adSkip !== false,
+      idleSleepMin: clampNum(c.idleSleepMin, 0, 24 * 60, DEFAULTS.idleSleepMin),
+      storageDir: pickText(c.storageDir).slice(0, 500),
+      drives: {
+        baidu: { enabled: draw.baidu?.enabled === true, cookie: pickText(draw.baidu?.cookie).slice(0, 6000) },
+        aliyun: { enabled: draw.aliyun?.enabled === true, cookie: pickText(draw.aliyun?.cookie).slice(0, 6000) },
+        quark: { enabled: draw.quark?.enabled === true, cookie: pickText(draw.quark?.cookie).slice(0, 6000) },
+      },
     };
   };
 
@@ -285,8 +333,14 @@ export async function apply(ctx: Context): Promise<void> {
     ctx.logger.warn("影视仓：读取配置失败，用默认值", { error: String(e?.message || e) });
   }
   let configRev = 1;
+  /** 当前生效的缓存目录（用户在设置里改 storageDir 后生效；空 = 插件目录 data） */
+  const cacheDir = (dir: string = config.storageDir): string => {
+    const d = pickText(dir);
+    return d ? resolve(d) : defaultDataDir;
+  };
+  const cachePath = (name: string): string => join(cacheDir(), name);
   const saveConfig = async (): Promise<void> => {
-    await mkdir(dataDir, { recursive: true });
+    await mkdir(defaultDataDir, { recursive: true });
     await writeFile(configFile, JSON.stringify(config, null, 2), "utf8");
   };
 
@@ -334,10 +388,32 @@ export async function apply(ctx: Context): Promise<void> {
     }
   };
 
+  /* ---------- 闲置休眠：一段时间没任何请求就释放内存缓存，下次请求自动唤醒 ---------- */
+  let lastActivity = Date.now();
+  let sleeping = false;
+  const wake = (): void => {
+    lastActivity = Date.now();
+    if (!sleeping) return;
+    sleeping = false;
+    ctx.logger.info("影视仓：收到请求，从休眠中唤醒");
+  };
+  const goSleep = (): void => {
+    if (sleeping) return;
+    sleeping = true;
+    sources = null; // 内存中的线路表释放（磁盘缓存还在，下次按需重新读取）
+    speedCache.clear();
+    detailCache.clear();
+    ctx.logger.info("影视仓：闲置超过设定时间，已休眠（释放内存缓存）");
+  };
+  setInterval(() => {
+    if (sleeping || !config.idleSleepMin) return;
+    if (Date.now() - lastActivity >= config.idleSleepMin * 60 * 1000) goSleep();
+  }, 20000).unref?.();
+
   /* ---------- 线路 / 站点 缓存与发现 ---------- */
   let sources: SourcesCache | null = null;
   try {
-    if (existsSync(sourcesFile)) sources = JSON.parse(await readFile(sourcesFile, "utf8"));
+    if (existsSync(cachePath("sources.json"))) sources = JSON.parse(await readFile(cachePath("sources.json"), "utf8"));
   } catch {
     sources = null;
   }
@@ -389,7 +465,8 @@ export async function apply(ctx: Context): Promise<void> {
     });
     sources = { ts: Date.now(), lines: lineList, sites: [...siteMap.values()], entriesOk };
     try {
-      await writeFile(sourcesFile, JSON.stringify(sources), "utf8");
+      await mkdir(cacheDir(), { recursive: true });
+      await writeFile(cachePath("sources.json"), JSON.stringify(sources), "utf8");
     } catch {
       /* ignore */
     }
@@ -419,7 +496,148 @@ export async function apply(ctx: Context): Promise<void> {
     return { list: obj.list };
   };
 
-  type SearchItem = { site: string; siteName: string; id: string; name: string; pic: string; remarks: string; year: string; type: string };
+  type SearchItem = {
+    site: string;
+    siteName: string;
+    id: string;
+    name: string;
+    pic: string;
+    remarks: string;
+    year: string;
+    type: string;
+    /** 画质标签（4K / 2K / 1080P / 720P及以下） */
+    quality?: string;
+    qkey?: QualityKey;
+    /** 站点搜索响应耗时 ms（越小越快） */
+    siteLat?: number;
+    /** 缓存测速结果 KB/s（undefined=未测速） */
+    kbps?: number;
+  };
+
+  /* ---------- 画质识别 / 缓存测速 / 详情缓存 ---------- */
+  const qualityOf = (item: { name: string; remarks: string }): { key: QualityKey; label: string } => {
+    const s = (item.name + " " + item.remarks).toLowerCase();
+    if (/4k|2160p?|uhd/.test(s)) return { key: "k4", label: "4K" };
+    if (/2k|1440p?/.test(s)) return { key: "k2", label: "2K" };
+    if (/1080|fhd|蓝光|bd|超清|高清|hd/.test(s)) return { key: "hd1080", label: "1080P" };
+    return { key: "low", label: "720P及以下" };
+  };
+
+  type SpeedRec = { kbps: number; at: number; ok: boolean };
+  const speedCache = new Map<string, SpeedRec>();
+  const detailCache = new Map<string, { at: number; detail: any }>();
+  try {
+    if (existsSync(cachePath("speedcache.json"))) {
+      const obj = JSON.parse(await readFile(cachePath("speedcache.json"), "utf8"));
+      for (const [k, v] of Object.entries<any>(obj || {})) {
+        const kbps = Number(v?.kbps);
+        const at = Number(v?.at);
+        if (Number.isFinite(kbps) && Number.isFinite(at)) speedCache.set(k, { kbps, at, ok: v?.ok === true });
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  let speedSaveTimer: any = null;
+  const flushSpeedCache = (): void => {
+    if (speedSaveTimer) return;
+    speedSaveTimer = setTimeout(async () => {
+      speedSaveTimer = null;
+      try {
+        const obj: Record<string, SpeedRec> = {};
+        const now = Date.now();
+        for (const [k, v] of speedCache) if (now - v.at < 12 * 3600 * 1000) obj[k] = v;
+        await mkdir(cacheDir(), { recursive: true });
+        await writeFile(cachePath("speedcache.json"), JSON.stringify(obj), "utf8");
+      } catch {
+        /* ignore */
+      }
+    }, 1500);
+    speedSaveTimer.unref?.();
+  };
+
+  /** 读取 url 的数据流，在 ms 时间内尽量多读，返回估算速度 KB/s（失败返回 0） */
+  const measureUrl = async (url: string, ms: number): Promise<number> => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), ms);
+    const t0 = Date.now();
+    let firstAt = 0;
+    let bytes = 0;
+    const speed = (): number => {
+      const dt = Math.max(1, Date.now() - (firstAt || t0));
+      return Math.round(bytes / 1024 / (dt / 1000));
+    };
+    try {
+      const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "*/*", Range: "bytes=0-" }, signal: ac.signal });
+      if (!r.ok || !r.body) return 0;
+      const reader = (r.body as any).getReader();
+      while (Date.now() - t0 < ms) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!firstAt) firstAt = Date.now(); // 首个字节到达后才开始计时，测得的是吞吐而不是延迟
+        bytes += value?.length || 0;
+        if (Date.now() - firstAt >= Math.max(350, ms * 0.45)) break; // 已拿到足够样本，不必下完整段
+      }
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
+      }
+      return bytes > 0 ? speed() : 0;
+    } catch {
+      return bytes > 0 ? speed() : 0;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  /** 取 m3u8 文本里第一条非注释 URI（绝对化） */
+  const pickFirstUri = (text: string, baseUrl: string): string => {
+    for (const line of String(text || "").split(/\r?\n/)) {
+      const l = line.trim();
+      if (!l || l.startsWith("#")) continue;
+      const abs = resolveLink(baseUrl, l);
+      if (abs) return abs;
+    }
+    return "";
+  };
+
+  /** 对一个搜索结果实际测缓存速度：详情 → 第一条线路第一集 → (m3u8 取首个分段) → 限时下载估算 KB/s */
+  const probeSpeed = async (item: SearchItem, timeoutMs: number): Promise<number> => {
+    try {
+      const key = item.site + "|" + item.id;
+      let hit = detailCache.get(key);
+      if (!hit || Date.now() - hit.at > 10 * 60 * 1000) {
+        const dd = await getDetail(item.site, item.id, Math.min(4000, Math.max(1200, timeoutMs * 1.8)));
+        hit = { at: Date.now(), detail: dd };
+        detailCache.set(key, hit);
+        if (detailCache.size > 120) detailCache.delete(detailCache.keys().next().value as string);
+      }
+      const plays: PlayGroup[] = hit.detail?.plays || [];
+      const first = plays.find((g) => g.episodes && g.episodes[0]);
+      if (!first) return 0;
+      const url = first.episodes[0].url;
+      const budget = Math.min(2500, Math.max(900, timeoutMs));
+      if (/m3u8/i.test(url)) {
+        const r1 = await fetchText(url, { timeoutMs: budget, maxBytes: 600 * 1024 });
+        if (!r1.ok) return 0;
+        let text = r1.text;
+        let seg = pickFirstUri(text, r1.finalUrl || url);
+        if (!seg) return 0;
+        if (!text.includes("#EXTINF") && !text.includes("#EXT-X-TARGETDURATION")) {
+          // master 列表：seg 是变体播放列表，继续取其第一个分段
+          const r2 = await fetchText(seg, { timeoutMs: budget, maxBytes: 600 * 1024 });
+          if (!r2.ok) return 0;
+          seg = pickFirstUri(r2.text, r2.finalUrl || seg);
+        }
+        if (!seg) return 0;
+        return await measureUrl(seg, timeoutMs);
+      }
+      return await measureUrl(url, timeoutMs);
+    } catch {
+      return 0;
+    }
+  };
 
   const toSearchItem = (site: SiteItem, it: any): SearchItem | null => {
     const id = pickText(it?.vod_id ?? it?.id);
@@ -437,16 +655,19 @@ export async function apply(ctx: Context): Promise<void> {
     };
   };
 
-  const searchSites = async (wd: string, siteKey?: string): Promise<{ items: SearchItem[]; queried: number }> => {
+  const searchSites = async (wd: string, siteKey?: string): Promise<{ items: SearchItem[]; queried: number; total: number; probed: number }> => {
     const src = await discoverSources(false);
     let sites = src.sites;
     if (siteKey) sites = sites.filter((s) => s.key === siteKey);
     else sites = sites.slice(0, MAX_SEARCH_SITES);
-    if (!sites.length) return { items: [], queried: 0 };
+    if (!sites.length) return { items: [], queried: 0, total: 0, probed: 0 };
     const seen = new Set<string>();
     const items: SearchItem[] = [];
+    const siteLat = new Map<string, number>();
     await mapped(sites, 24, async (s) => {
-      const { list } = await cmsVideolist(s.api, { wd, pg: 1 }, config.searchTimeoutMs);
+      const t0 = Date.now();
+      const { list, error } = await cmsVideolist(s.api, { wd, pg: 1 }, config.searchTimeoutMs);
+      if (!error) siteLat.set(s.key, Date.now() - t0);
       for (const raw of list.slice(0, 30)) {
         const item = toSearchItem(s, raw);
         if (!item) continue;
@@ -459,9 +680,48 @@ export async function apply(ctx: Context): Promise<void> {
     // 有些采集站会忽略 wd 直接返回“最新更新”，所以只要有片名命中关键词的结果，就把不相关的过滤掉
     const lower = wd.toLowerCase();
     const hit = items.filter((x) => x.name.toLowerCase().includes(lower));
-    const finalItems = hit.length ? hit : items;
-    finalItems.sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name, "zh"));
-    return { items: finalItems, queried: sites.length };
+    let finalItems = hit.length ? hit : items;
+    const total = finalItems.length;
+    // 画质标注 + 只保留勾选了的画质
+    for (const it of finalItems) {
+      const q = qualityOf(it);
+      it.quality = q.label;
+      it.qkey = q.key;
+    }
+    finalItems = finalItems.filter((it) => config.qualities[it.qkey as QualityKey] !== false);
+    for (const it of finalItems) it.siteLat = siteLat.get(it.site) ?? 9999;
+    // 缓存测速排序：已有测速结果的直接复用（6 小时内有效），其余对前 N 条候选实际测速
+    const SPEED_TTL = 6 * 3600 * 1000;
+    const now = Date.now();
+    for (const it of finalItems) {
+      const rec = speedCache.get(it.site + "|" + it.id);
+      if (rec && now - rec.at < SPEED_TTL) it.kbps = rec.ok ? rec.kbps : 0;
+    }
+    let probed = 0;
+    const wantProbe = config.speedProbe ? Math.max(0, Math.min(config.speedProbeCount, finalItems.length)) : 0;
+    if (wantProbe > 0) {
+      const need = finalItems
+        .filter((it) => it.kbps === undefined)
+        .sort((a, b) => (a.siteLat || 9999) - (b.siteLat || 9999) || a.name.length - b.name.length)
+        .slice(0, wantProbe);
+      await mapped(need, 6, async (it) => {
+        const kbps = await probeSpeed(it, config.speedTimeoutMs);
+        it.kbps = kbps;
+        speedCache.set(it.site + "|" + it.id, { kbps, at: Date.now(), ok: kbps > 0 });
+        probed++;
+      });
+      if (probed > 0) flushSpeedCache();
+    }
+    // 排得越前：测到速度的按速度从快到慢；没测速/失败的按站点响应耗时从快到慢
+    finalItems.sort(
+      (a, b) =>
+        (a.kbps && a.kbps > 0 ? 0 : 1) - (b.kbps && b.kbps > 0 ? 0 : 1) ||
+        (b.kbps || 0) - (a.kbps || 0) ||
+        (a.siteLat || 9999) - (b.siteLat || 9999) ||
+        a.name.length - b.name.length ||
+        a.name.localeCompare(b.name, "zh"),
+    );
+    return { items: finalItems, queried: sites.length, total, probed };
   };
 
   type Episode = { name: string; url: string };
@@ -500,11 +760,11 @@ export async function apply(ctx: Context): Promise<void> {
     return out;
   };
 
-  const getDetail = async (siteKey: string, id: string): Promise<any> => {
+  const getDetail = async (siteKey: string, id: string, timeoutMs = 9000): Promise<any> => {
     const src = await discoverSources(false);
     const site = src.sites.find((s) => s.key === siteKey);
     if (!site) throw new Error("站点不存在或线路已刷新，请重新搜索");
-    const { list } = await cmsVideolist(site.api, { ids: id }, 9000);
+    const { list } = await cmsVideolist(site.api, { ids: id }, timeoutMs);
     const it = list && list[0];
     if (!it) throw new Error("该站点没有返回影片详情");
     const plays = parsePlayGroups(it.vod_play_from, it.vod_play_url);
@@ -638,14 +898,15 @@ export async function apply(ctx: Context): Promise<void> {
 
   const loadLearned = async (): Promise<LearnedItem[]> => {
     try {
-      const arr = JSON.parse(await readFile(learnedFile, "utf8"));
+      const arr = JSON.parse(await readFile(cachePath("learned.json"), "utf8"));
       return Array.isArray(arr) ? arr : [];
     } catch {
       return [];
     }
   };
   const saveLearned = async (list: LearnedItem[]): Promise<void> => {
-    await writeFile(learnedFile, JSON.stringify(list.slice(-300), null, 1), "utf8");
+    await mkdir(cacheDir(), { recursive: true });
+    await writeFile(cachePath("learned.json"), JSON.stringify(list.slice(-300), null, 1), "utf8");
   };
 
   const makeLearn = async (body: any): Promise<any> => {
@@ -723,6 +984,7 @@ export async function apply(ctx: Context): Promise<void> {
     const full = `${BASE}${path}`;
     const wrap = async (req: any, res: any, c: any): Promise<void> => {
       try {
+        wake();
         await fn(req, res, c);
       } catch (e: any) {
         try {
@@ -738,9 +1000,23 @@ export async function apply(ctx: Context): Promise<void> {
   };
 
   const pageState = async (): Promise<any> => {
+    if (!sources) {
+      try {
+        if (existsSync(cachePath("sources.json"))) sources = JSON.parse(await readFile(cachePath("sources.json"), "utf8"));
+      } catch {
+        /* ignore */
+      }
+    }
     const src = sources ? { ts: sources.ts, lines: sources.lines.length, sites: sources.sites.length } : { ts: 0, lines: 0, sites: 0 };
     const learned = await loadLearned();
     const cur = pickModel();
+    let personaName = "";
+    try {
+      const list: any[] = ((ctx as any).personas?.list?.() ?? []) as any[];
+      personaName = pickText(list?.[0]?.name);
+    } catch {
+      personaName = "";
+    }
     return {
       ok: true,
       version: VERSION,
@@ -749,9 +1025,67 @@ export async function apply(ctx: Context): Promise<void> {
       models: chatModels().map((m) => ({ id: m.id, name: m.name, model: m.model, latency: latencyOf(m.id) })),
       currentModel: cur ? cur.id : "",
       currentLatency: cur ? latencyOf(cur.id) : config.aiLatencySec,
+      personaName: personaName || "AI",
       sources: src,
       learnedCount: learned.length,
+      cacheDir: cacheDir(),
+      defaultCacheDir: defaultDataDir,
+      sleeping,
     };
+  };
+
+  /** 把缓存文件从旧目录搬到新目录（目标已存在的跳过；源文件拷贝成功后删除），返回搬了哪些文件 */
+  const migrateCache = async (fromDir: string, toDir: string): Promise<string[]> => {
+    await mkdir(toDir, { recursive: true });
+    const moved: string[] = [];
+    for (const name of CACHE_FILES) {
+      const a = join(fromDir, name);
+      const b = join(toDir, name);
+      if (!existsSync(a) || existsSync(b)) continue;
+      await copyFile(a, b);
+      await unlink(a).catch(() => {});
+      moved.push(name);
+    }
+    return moved;
+  };
+
+  /** 试一下自己的网盘 cookie 是否还处于登录状态（尽力而为，接口可能变动） */
+  const checkDrive = async (provider: "baidu" | "aliyun" | "quark", cookie: string): Promise<{ ok: boolean; login: boolean; message: string; ms: number }> => {
+    const t0 = Date.now();
+    const UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    try {
+      if (provider === "baidu") {
+        const r = await fetch("https://pan.baidu.com/api/loginInfo?channel=chunlei&web=1&app_id=250528&clienttype=0", {
+          headers: { "User-Agent": UA_PC, Cookie: cookie, Referer: "https://pan.baidu.com/" },
+          signal: AbortSignal.timeout(9000),
+        });
+        const j: any = await r.json().catch(() => null);
+        const d = j?.data;
+        const login = !!j && (j.errno === 0 || j.code === 0) && !!d && (!!d.username || !!d.bdstoken || !!d.uk || !!d.loginstate);
+        return { ok: true, login, message: login ? "已登录" + (d?.username ? "：" + d.username : "") : "cookie 可能已失效（未检测到登录态）", ms: Date.now() - t0 };
+      }
+      if (provider === "aliyun") {
+        const r = await fetch("https://user.aliyundrive.com/v2/user/get", {
+          method: "POST",
+          headers: { "User-Agent": UA_PC, Cookie: cookie, Referer: "https://www.aliyundrive.com/", Origin: "https://www.aliyundrive.com", "Content-Type": "application/json" },
+          body: "{}",
+          signal: AbortSignal.timeout(9000),
+        });
+        const j: any = await r.json().catch(() => null);
+        const login = !!j && !!j.userId;
+        return { ok: true, login, message: login ? "已登录：" + (j.nickName || j.userName || j.userId) : "cookie 可能已失效（未检测到登录态）", ms: Date.now() - t0 };
+      }
+      const r = await fetch("https://pan.quark.cn/account/info?fr=pc&platform=pc", {
+        headers: { "User-Agent": UA_PC, Cookie: cookie, Referer: "https://pan.quark.cn/" },
+        signal: AbortSignal.timeout(9000),
+      });
+      const j: any = await r.json().catch(() => null);
+      const d = j?.data;
+      const login = !!d && (j?.status === 200 || j?.code === 0 || j?.success === true) && !!(d.nickname || d.id);
+      return { ok: true, login, message: login ? "已登录：" + (d.nickname || d.id) : "cookie 可能已失效（未检测到登录态）", ms: Date.now() - t0 };
+    } catch (e: any) {
+      return { ok: false, login: false, message: "检测失败：" + String(e?.message || e), ms: Date.now() - t0 };
+    }
   };
 
   api("/api/state", async (_req, res) => {
@@ -765,13 +1099,30 @@ export async function apply(ctx: Context): Promise<void> {
     }
     const b = await readJsonBody(req);
     const patch: Record<string, unknown> = {};
-    for (const k of ["aiWatch", "aiComment", "aiLearn", "danmakuLaneRandom"]) if (typeof b[k] === "boolean") patch[k] = b[k];
+    for (const k of ["aiWatch", "aiComment", "aiLearn", "danmakuLaneRandom", "speedProbe", "adSkip"]) if (typeof b[k] === "boolean") patch[k] = b[k];
     if (b.aiModel !== undefined) patch.aiModel = pickText(b.aiModel);
     if (b.aiLatencySec !== undefined) patch.aiLatencySec = clampNum(b.aiLatencySec, 0, 120, config.aiLatencySec);
     if (b.commentEverySec !== undefined) patch.commentEverySec = clampNum(b.commentEverySec, 4, 120, config.commentEverySec);
     if (b.danmakuTop !== undefined) patch.danmakuTop = clampNum(b.danmakuTop, 0, 90, config.danmakuTop);
     if (b.danmakuFontSize !== undefined) patch.danmakuFontSize = clampNum(b.danmakuFontSize, 14, 56, config.danmakuFontSize);
     if (b.sourcesTtlMin !== undefined) patch.sourcesTtlMin = clampNum(b.sourcesTtlMin, 10, 7 * 24 * 60, config.sourcesTtlMin);
+    if (b.speedProbeCount !== undefined) patch.speedProbeCount = Math.round(clampNum(b.speedProbeCount, 0, 24, config.speedProbeCount));
+    if (b.speedTimeoutMs !== undefined) patch.speedTimeoutMs = clampNum(b.speedTimeoutMs, 600, 8000, config.speedTimeoutMs);
+    if (b.idleSleepMin !== undefined) patch.idleSleepMin = clampNum(b.idleSleepMin, 0, 24 * 60, config.idleSleepMin);
+    if (b.qualities && typeof b.qualities === "object") {
+      const q: Record<string, boolean> = { ...config.qualities };
+      for (const k of ["low", "hd1080", "k2", "k4"]) if (typeof b.qualities[k] === "boolean") q[k] = b.qualities[k];
+      patch.qualities = q;
+    }
+    if (b.drives && typeof b.drives === "object") {
+      const d: any = { ...config.drives };
+      for (const k of ["baidu", "aliyun", "quark"]) {
+        const v = b.drives[k];
+        if (!v || typeof v !== "object") continue;
+        d[k] = { enabled: v.enabled === undefined ? d[k].enabled : v.enabled === true, cookie: v.cookie === undefined ? d[k].cookie : pickText(v.cookie).slice(0, 6000) };
+      }
+      patch.drives = d;
+    }
     if (b.modelLatency && typeof b.modelLatency === "object") {
       const ml: Record<string, number> = { ...config.modelLatency };
       for (const [k, v] of Object.entries(b.modelLatency)) {
@@ -780,10 +1131,59 @@ export async function apply(ctx: Context): Promise<void> {
       }
       patch.modelLatency = ml;
     }
+    // 缓存目录：改了就把 sources/learned/speedcache 迁过去（先确认新目录可写）
+    let migrated: string[] = [];
+    if (b.storageDir !== undefined) {
+      const want = pickText(b.storageDir).slice(0, 500);
+      const oldDir = cacheDir();
+      const newDir = cacheDir(want);
+      if (newDir !== oldDir) {
+        try {
+          await mkdir(newDir, { recursive: true });
+          await writeFile(join(newDir, ".ysc-write-test"), "ok");
+          await unlink(join(newDir, ".ysc-write-test")).catch(() => {});
+          migrated = await migrateCache(oldDir, newDir);
+        } catch (e: any) {
+          json(res, 400, { ok: false, error: "缓存目录无法写入：" + String(e?.message || e) });
+          return;
+        }
+      }
+      patch.storageDir = want;
+    }
     config = normalizeConfig({ ...config, ...patch });
     await saveConfig();
     configRev += 1;
-    json(res, 200, await pageState());
+    if (patch.storageDir !== undefined) {
+      // 目录变了：内存里的线路/测速缓存按新目录重新来
+      sources = null;
+      speedCache.clear();
+      detailCache.clear();
+      try {
+        if (existsSync(cachePath("sources.json"))) sources = JSON.parse(await readFile(cachePath("sources.json"), "utf8"));
+      } catch {
+        sources = null;
+      }
+    }
+    json(res, 200, { ...(await pageState()), migrated });
+  });
+
+  api("/api/drives/check", async (req, res) => {
+    if ((req.method || "GET").toUpperCase() !== "POST") {
+      json(res, 405, { ok: false, error: "只支持 POST" });
+      return;
+    }
+    const b = await readJsonBody(req);
+    const provider = pickText(b.provider) as "baidu" | "aliyun" | "quark";
+    if (!["baidu", "aliyun", "quark"].includes(provider)) {
+      json(res, 400, { ok: false, error: "未知网盘" });
+      return;
+    }
+    const cookie = pickText(b.cookie) || config.drives[provider].cookie;
+    if (!cookie) {
+      json(res, 200, { ok: true, login: false, message: "未填写 cookie", ms: 0 });
+      return;
+    }
+    json(res, 200, await checkDrive(provider, cookie));
   });
 
   api("/api/sources", async (req, res) => {
@@ -807,7 +1207,7 @@ export async function apply(ctx: Context): Promise<void> {
     }
     const site = pickText(p.get("site")) || undefined;
     const r = await searchSites(wd, site);
-    json(res, 200, { ok: true, wd, queried: r.queried, items: r.items });
+    json(res, 200, { ok: true, wd, queried: r.queried, total: r.total, probed: r.probed, items: r.items });
   });
 
   api("/api/detail", async (req, res) => {
@@ -871,6 +1271,7 @@ export async function apply(ctx: Context): Promise<void> {
   /* ---------- 播放代理必须原样输出二进制，不走 JSON 包装 ---------- */
   const proxyHandler = async (req: any, res: any, c: any): Promise<void> => {
     try {
+      wake();
       const p = qs(req);
       await handleProxy(req, res, p.get("url") || "", c?.signal);
     } catch (e: any) {
