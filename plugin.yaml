@@ -1,6 +1,6 @@
 id: yingshicang
 name: 影视仓
-version: 0.2.1
+version: 0.2.2
 apiVersion: "1.0.0"
 description: 在线看电影的「影视仓」：自动发现线路与采集站，搜索/播放（m3u8/mp4）；可让 AI 一起看、AI 学习片单知识、AI 发表弹幕评论，弹幕位置可拖动调整，按所选 AI 的延迟把 AI 的观看进度提前，保证弹幕准点出现。
 depends: [web, tools]

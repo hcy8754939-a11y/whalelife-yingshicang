@@ -75,7 +75,8 @@
     qLow.checked = q.low !== false; q1080.checked = q.hd1080 !== false; q2k.checked = q.k2 !== false; q4k.checked = q.k4 !== false;
     cbSpeed.checked = !!S.cfg.speedProbe; inpProbe.value = S.cfg.speedProbeCount ?? 8; cbAd.checked = S.cfg.adSkip !== false;
     inpIdle.value = S.cfg.idleSleepMin ?? 30; inpDir.value = S.cfg.storageDir || '';
-    dirNow.textContent = '当前缓存目录：' + (st.cacheDir || S.cacheDir || '') + (st.sleeping ? '（休眠中）' : '');
+    dirNow.textContent = '→ ' + (st.cacheDir || S.cacheDir || '') + (st.sleeping ? '（休眠中）' : '');
+    dirNow.title = '当前缓存目录：' + (st.cacheDir || S.cacheDir || '');
     const dr = S.cfg.drives || {};
     ckBaidu.checked = !!(dr.baidu && dr.baidu.enabled); ckBaiduC.value = (dr.baidu && dr.baidu.cookie) || '';
     ckAliyun.checked = !!(dr.aliyun && dr.aliyun.enabled); ckAliyunC.value = (dr.aliyun && dr.aliyun.cookie) || '';
