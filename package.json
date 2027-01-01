@@ -1,6 +1,6 @@
 {
   "name": "whalelife-yingshicang-plugin",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "WhaleLife 影视仓：聚合采集站搜索 + m3u8/mp4 代理播放，AI 一起看（学习剧情笔记 + 按模型延迟准点发弹幕）"

@@ -1,6 +1,11 @@
 id: yingshicang
 name: 影视仓
-version: 0.2.2
+version: 0.2.3
 apiVersion: "1.0.0"
 description: 在线看电影的「影视仓」：自动发现线路与采集站，搜索/播放（m3u8/mp4）；可让 AI 一起看、AI 学习片单知识、AI 发表弹幕评论，弹幕位置可拖动调整，按所选 AI 的延迟把 AI 的观看进度提前，保证弹幕准点出现。
 depends: [web, tools]
+# 支持宿主「插件休眠」：空闲时释放进程内存，下次访问自动唤醒。
+# 能否真的休眠由用户在宿主控制台「插件管理 → 插件休眠」决定（插件设置页也有开关，打开=允许休眠、关闭=保持常驻）。
+hibernation: true
+# 模型调用只发生在搜索/弹幕/学习等请求处理期间；声明后不会因调用 llm.chat 被永久判成常驻。
+hibernationUses: ["llm.chat"]

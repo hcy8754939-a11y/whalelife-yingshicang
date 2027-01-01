@@ -17,7 +17,7 @@ import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.2.2";
+const VERSION = "0.2.3";
 const BASE = "/plugins/yingshicang";
 const here = dirname(fileURLToPath(import.meta.url));
 const viewsDir = join(here, "views");
@@ -474,10 +474,18 @@ export async function apply(ctx: Context): Promise<void> {
     return sources;
   };
 
-  /** 对线路/站点做一次后台预热（不阻塞插件加载） */
-  setTimeout(() => {
-    discoverSources(false).catch((e) => ctx.logger.warn("影视仓：预热线路失败", { error: String(e?.message || e) }));
-  }, 2500);
+  /**
+   * 对线路/站点做一次后台预热（不阻塞响应）。
+   * 宿主「插件休眠」要求 apply 无副作用、可重复执行：不能在这里用定时器启动任务。
+   * 改为第一次打开页面（GET /api/state）时触发一次；每次休眠唤醒都会重新执行 apply，
+   * 下次打开页面时会再次按缓存有效期（ttl 内直接命中磁盘缓存，不发请求）预热。
+   */
+  let warmStarted = false;
+  const warmUp = (): void => {
+    if (warmStarted) return;
+    warmStarted = true;
+    void discoverSources(false).catch((e) => ctx.logger.warn("影视仓：预热线路失败", { error: String(e?.message || e) }));
+  };
 
   /* ---------- MacCMS 采集站接口 ---------- */
   const cmsUrl = (api: string, params: Record<string, string | number>): string => {
@@ -1089,6 +1097,7 @@ export async function apply(ctx: Context): Promise<void> {
   };
 
   api("/api/state", async (_req, res) => {
+    warmUp();
     json(res, 200, await pageState());
   });
 

@@ -168,6 +168,7 @@
       <div class="row"><span class="lb">搜索排序</span><label class="switch"><input type="checkbox" id="cbSpeed" /> 按缓存速度排序（测速前 <input id="inpProbe" type="number" min="0" max="24" step="1" style="width:56px" /> 条候选）</label></div>
       <div class="row"><label class="switch"><input type="checkbox" id="cbAd" /> 自动跳过广告片段</label></div>
       <div class="row"><span class="lb">闲置休眠</span><input id="inpIdle" type="number" min="0" max="1440" step="1" /> <span class="muted">分钟没使用就休眠（0=不休眠），有请求立刻唤醒</span></div>
+      <div class="row"><span class="lb">系统休眠</span><label class="switch" title="打开：空闲时允许 WhaleLife 释放本插件进程省内存，下次访问自动唤醒（需在控制台「插件管理 → 插件休眠」打开总开关）。关闭：本插件保持常驻、永不休眠"><input type="checkbox" id="cbSysHib" /> 允许系统空闲休眠</label><span class="muted" id="sysHibNote" style="font-size:11.5px"></span></div>
       <hr class="sep" />
       <div class="row"><span class="lb">网盘 Cookies</span><span class="muted">勾选并在后面填自己的 cookie，可点「检测登录」验证</span></div>
       <div class="row"><label class="switch" style="margin-right:2px"><input type="checkbox" id="ckBaidu" /> 百度网盘</label><input id="ckBaiduC" type="password" placeholder="BDUSS=…" style="flex:1;min-width:40px" /></div>

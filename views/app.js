@@ -110,6 +110,67 @@
   inpProbe.addEventListener('change', () => saveConfig({ speedProbeCount: Math.max(0, Math.min(24, Number(inpProbe.value) || 0)) }));
   cbAd.addEventListener('change', () => saveConfig({ adSkip: cbAd.checked }));
   inpIdle.addEventListener('change', () => saveConfig({ idleSleepMin: Math.max(0, Math.min(1440, Number(inpIdle.value) || 0)) }));
+
+  /* ── 系统休眠开关（宿主「插件休眠」）：打开=允许空闲休眠，关闭=保持常驻 ── */
+  const cbSysHib = $('cbSysHib'), sysHibNote = $('sysHibNote');
+  const HIB_ID = 'yingshicang';
+  let hibBusy = false;
+  async function fetchHostHib() {
+    const r = await fetch('/api/plugin-hibernation', { cache: 'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  }
+  function renderSysHib(hib) {
+    if (!hib || !Array.isArray(hib.alwaysOn)) throw new Error('宿主未返回休眠设置');
+    const me = (hib.plugins || []).find((p) => p && p.id === HIB_ID) || null;
+    const alwaysOn = hib.alwaysOn.includes(HIB_ID);
+    cbSysHib.checked = !alwaysOn; // 勾选 = 允许休眠（不在常驻名单里）
+    let note = '';
+    if (me && me.eligible === false) note = '宿主判定暂不可休眠：' + (me.reason || '未知原因');
+    else if (!hib.enabled) note = '宿主「插件休眠」总开关未开：控制台 → 插件管理 → 插件休眠';
+    else if (alwaysOn) note = '当前：保持常驻，不休眠';
+    else {
+      const idle = me && me.idleSeconds != null ? me.idleSeconds + ' 秒' : ((me && me.idleMinutes) || hib.idleMinutes) + ' 分钟';
+      note = '当前：空闲 ' + idle + ' 后自动休眠' + (me && me.state === 'sleeping' ? '（现在正在休眠）' : '');
+    }
+    sysHibNote.textContent = note;
+  }
+  async function loadSysHib() {
+    try { renderSysHib(await fetchHostHib()); }
+    catch (e) {
+      cbSysHib.checked = false; cbSysHib.disabled = true;
+      sysHibNote.textContent = '当前宿主不提供插件休眠设置（' + e.message + '）';
+    }
+  }
+  cbSysHib.addEventListener('change', async () => {
+    if (hibBusy) return; hibBusy = true; cbSysHib.disabled = true;
+    const allow = cbSysHib.checked;
+    try {
+      let done = false;
+      for (let attempt = 0; attempt < 2 && !done; attempt++) {
+        const hib = await fetchHostHib();
+        let alwaysOn = Array.isArray(hib.alwaysOn) ? hib.alwaysOn.slice() : [];
+        if (allow) alwaysOn = alwaysOn.filter((x) => x !== HIB_ID);
+        else if (!alwaysOn.includes(HIB_ID)) alwaysOn.push(HIB_ID);
+        const payload = {
+          revision: hib.revision, enabled: hib.enabled, idleMinutes: hib.idleMinutes, alwaysOn,
+          ...(hib.idleSeconds != null ? { idleSeconds: hib.idleSeconds } : {}),
+          ...(hib.idleMinutesByPlugin ? { idleMinutesByPlugin: hib.idleMinutesByPlugin } : {}),
+          ...(hib.idleSecondsByPlugin ? { idleSecondsByPlugin: hib.idleSecondsByPlugin } : {}),
+        };
+        const r = await fetch('/api/plugin-hibernation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        const j = await r.json().catch(() => ({}));
+        if (r.status === 409 && attempt === 0) continue; // 设置刚被别处改过：取最新 revision 再试一次
+        if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        renderSysHib(j); done = true;
+      }
+      toast(allow ? '已允许系统空闲休眠（需宿主「插件休眠」总开关已打开）' : '已设为保持常驻，不会休眠');
+    } catch (e) {
+      toast('保存系统休眠设置失败：' + e.message, true);
+      try { renderSysHib(await fetchHostHib()); } catch (e2) { cbSysHib.checked = !allow; }
+    } finally { hibBusy = false; cbSysHib.disabled = false; }
+  });
   btnDir.addEventListener('click', async () => {
     btnDir.disabled = true;
     try {
@@ -427,5 +488,6 @@
       if (r.ok) srcInfo.textContent = '线路 ' + r.lines + ' 条 · 采集站 ' + r.sites.length + ' 个';
     } catch (e) {}
     loadLearned();
+    loadSysHib();
   })();
 })();
